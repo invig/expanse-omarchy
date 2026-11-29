@@ -168,7 +168,13 @@ namespace Expanse {
     }
 
     std::string logName(const PHLWINDOW& window) {
-        return window ? std::format("{}[0x{:x}]", window->m_initialClass, reinterpret_cast<uintptr_t>(window.get())) : "-";
+        if (!window)
+            return "-";
+        // The app chooses its id; the log goes into a bug report's Markdown
+        // code fence, which a backtick or a line break could end.
+        std::string app = window->m_initialClass;
+        std::erase_if(app, [](unsigned char c) { return c == '`' || c < 0x20 || c == 0x7f; });
+        return std::format("{}[0x{:x}]", app, reinterpret_cast<uintptr_t>(window.get()));
     }
 
     bool isDialog(const PHLWINDOW& window) {

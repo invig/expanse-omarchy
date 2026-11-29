@@ -47,14 +47,31 @@ namespace Expanse::Log {
         } catch (...) { return std::format("{:%F %T} UTC", NOW); }
     }
 
-    void line(const std::string& text) {
-        const auto STAMPED = std::format("{} {}", stamp(), text);
+    // One line per call, whatever the text: a name with a line break in it
+    // can't start a line of its own in the log or a bug report.
+    static std::string oneLine(const std::string& text) {
+        std::string out;
+        out.reserve(text.size());
+        for (const unsigned char C : text) {
+            if (C == '\n')
+                out += "\\n";
+            else if ((C < 0x20 && C != '\t') || C == 0x7f)
+                out += std::format("\\x{:02x}", C);
+            else
+                out += static_cast<char>(C);
+        }
+        return out;
+    }
+
+    void line(const std::string& raw) {
+        const auto TEXT    = oneLine(raw);
+        const auto STAMPED = std::format("{} {}", stamp(), TEXT);
         g_lines.push_back(STAMPED);
         while (g_lines.size() > KEPT_LINES)
             g_lines.pop_front();
         if (g_file)
             toFile(STAMPED);
-        ::Log::logger->log(::Log::INFO, "[expanse] {}", text);
+        ::Log::logger->log(::Log::INFO, "[expanse] {}", TEXT);
     }
 
     std::string recent(size_t maxChars) {

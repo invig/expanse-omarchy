@@ -502,6 +502,31 @@ cmd_log() {
   current_log 2000000 | less +G
 }
 
+# Stdin in a Markdown code fence nothing in it can close: the fence is longer
+# than any run of backticks in it, as a log line cut by tail, or one in a log
+# file from before app ids were cleaned, may hold one. GitHub reads no more
+# than 255 backticks of a fence, so longer runs are cut to 254.
+fenced() {
+  awk '
+    BEGIN { cap = sprintf("%255s", ""); gsub(/ /, "`", cap); longest = 2 }
+    {
+      line = $0
+      while ((at = index(line, cap)) > 0) line = substr(line, 1, at - 1) substr(line, at + 1)
+      lines[NR] = line
+      rest = line
+      while (match(rest, /`+/)) {
+        if (RLENGTH > longest) longest = RLENGTH
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+    }
+    END {
+      fence = sprintf("%" (longest + 1) "s", ""); gsub(/ /, "`", fence)
+      print fence
+      for (i = 1; i <= NR; i++) print lines[i]
+      print fence
+    }'
+}
+
 # What's needed to look into a problem, on the clipboard, ready to paste into a
 # GitHub issue (which takes 65,536 characters: the log keeps to 45,000).
 cmd_report() {
@@ -529,9 +554,7 @@ cmd_report() {
     echo
     echo "<details><summary>$source</summary>"
     echo
-    echo '```'
-    current_log 45000
-    echo '```'
+    current_log 45000 | fenced
     echo "</details>"
   } | wl-copy >/dev/null 2>&1
   if [[ $logging == true ]]; then
