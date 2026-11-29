@@ -171,15 +171,18 @@ namespace Expanse {
         return window ? std::format("{}[0x{:x}]", window->m_initialClass, reinterpret_cast<uintptr_t>(window.get())) : "-";
     }
 
-    bool isDialog(const PHLWINDOW& window) {
-        // The canvas never covers these, as on the Mac it never covers
-        // another app's dialog: a dialog, a password prompt (a polkit agent's,
-        // pinentry's, the keyring's), or a window pinned above every other.
-        if (window->parent() || window->isModal() || window->m_pinned)
-            return true;
+    bool isPrompt(const PHLWINDOW& window) {
+        // A polkit agent's, pinentry's or the keyring's prompt. Any app can
+        // name itself anything, so only these exact names count, never a
+        // name that merely contains "polkit" or "pinentry".
+        static const std::set<std::string> APPS = {
+            "hyprpolkitagent",       "polkit-gnome-authentication-agent-1", "org.kde.polkit-kde-authentication-agent-1", "polkit-mate-authentication-agent-1",
+            "lxqt-policykit-agent",  "gcr-prompter",                        "org.gnupg.pinentry-qt",                     "pinentry-qt",
+            "pinentry-gtk",          "pinentry-gtk-2",
+        };
         std::string app = window->m_initialClass;
         std::ranges::transform(app, app.begin(), [](unsigned char c) { return std::tolower(c); });
-        return app.contains("polkit") || app.contains("pinentry") || app == "gcr-prompter";
+        return APPS.contains(app);
     }
 
     std::optional<eDirection> parseDirection(const std::string& text) {
@@ -217,10 +220,12 @@ namespace Expanse {
         if (!MONITOR || !MONITOR->m_activeWorkspace || !Mode::isExpanse(MONITOR->m_activeWorkspace))
             return false;
 
-        m_monitor   = MONITOR;
-        m_workspace = MONITOR->m_activeWorkspace;
-        m_light     = themeIsLight();
-        m_diving    = false;
+        m_monitor       = MONITOR;
+        m_workspace     = MONITOR->m_activeWorkspace;
+        m_focusedAtOpen = Desktop::focusState()->window();
+        m_light         = themeIsLight();
+        m_diving        = false;
+        m_dialog.reset();
         m_target.reset();
         m_hoverSpace.reset();
         m_selected.clear();
@@ -686,11 +691,10 @@ namespace Expanse {
         placeUnplaced();
 
         // A dialog that opened during the glide.
-        if (const auto DIALOG = m_dialog.lock(); DIALOG && DIALOG->m_isMapped) {
-            m_dialog.reset();
-            later([this, ref = PHLWINDOWREF{DIALOG}] {
-                const auto WINDOW = ref.lock();
-                if (!WINDOW || !WINDOW->m_isMapped || live())
+        if (const auto DIALOG = m_dialog; DIALOG && stillDialog(*DIALOG)) {
+            later([this, dialog = *DIALOG] {
+                const auto WINDOW = stillDialog(dialog);
+                if (!WINDOW || live())
                     return;
                 Desktop::focusState()->fullWindowFocus(WINDOW, Desktop::FOCUS_REASON_CLICK);
                 if (offItsScreen(WINDOW))
@@ -698,20 +702,51 @@ namespace Expanse {
             });
         }
         m_dialog.reset();
+        m_focusedAtOpen.reset();
     }
 
-    void CCanvas::makeWay(const PHLWINDOW& dialog) {
+    std::optional<CCanvas::SDialog> CCanvas::dialogFor(const PHLWINDOW& window) const {
+        // The canvas keeps the keyboard from a new window unless it's a
+        // system password prompt, or a dialog of the window you had focused
+        // as you zoomed out. A parent or modal flag alone is the app's say-so:
+        // any app can set them on its own windows.
+        if (isPrompt(window))
+            return SDialog{.window = window, .prompt = true};
+        const auto PARENT  = window->parent();
+        const auto FOCUSED = m_focusedAtOpen.lock();
+        if (!PARENT || PARENT != FOCUSED)
+            return std::nullopt;
+        // An X11 client can name any window as the one it's transient for (a
+        // Wayland client, only its own): the dialog must come from the same
+        // process, as the X server reports it.
+        if (window->m_isX11 && (window->getPID() <= 0 || window->getPID() != PARENT->getPID()))
+            return std::nullopt;
+        return SDialog{.window = window, .parent = PARENT};
+    }
+
+    PHLWINDOW CCanvas::stillDialog(const SDialog& dialog) const {
+        const auto WINDOW = dialog.window.lock();
+        if (!WINDOW || !WINDOW->m_isMapped)
+            return nullptr;
+        if (dialog.prompt)
+            return WINDOW;
+        const auto PARENT = dialog.parent.lock();
+        return PARENT && WINDOW->parent() == PARENT ? WINDOW : nullptr;
+    }
+
+    void CCanvas::makeWay(const SDialog& dialog) {
         // Zoomed out, the canvas goes to the dialog (on the canvas, it glides
         // there; above it, back to 100%). Mid-glide, it does once it lands.
-        if (!live())
+        const auto WINDOW = stillDialog(dialog);
+        if (!WINDOW || !live())
             return;
         if (m_state == STATE_GLIDING) {
             m_dialog = dialog;
             return;
         }
-        Log::info("making way for {}: a dialog, prompt or pinned window opened with the canvas up", logName(dialog));
-        if (isCanvasWindow(dialog))
-            glideTo(dialog, false);
+        Log::info("making way for {}: a dialog of the focused window, or a password prompt, opened with the canvas up", logName(WINDOW));
+        if (isCanvasWindow(WINDOW))
+            glideTo(WINDOW, false);
         else
             close();
     }
@@ -1020,11 +1055,9 @@ namespace Expanse {
     void CCanvas::onWindowOpen(PHLWINDOW window) {
         // A dialog opening while the canvas is up would wait unseen, the
         // canvas having the keyboard: the canvas makes way for it.
-        if (!m_paused && window && live() && !window->isX11OverrideRedirect() && isDialog(window))
-            later([this, ref = PHLWINDOWREF{window}] {
-                if (const auto WINDOW = ref.lock(); WINDOW && WINDOW->m_isMapped)
-                    makeWay(WINDOW);
-            });
+        if (!m_paused && window && live() && !window->isX11OverrideRedirect())
+            if (const auto DIALOG = dialogFor(window))
+                later([this, dialog = *DIALOG] { makeWay(dialog); });
 
         // A new standard window opens in free space beside the window it came
         // from, instead of on top of it. Dialogs keep the spot their app gives
@@ -1732,6 +1765,8 @@ namespace Expanse {
         m_drag = {};
         m_guides.clear();
         m_swallowedKeys.clear();
+        m_dialog.reset();
+        m_focusedAtOpen.reset();
         m_spaceHeld = false;
         m_pinching  = false;
         m_diving    = false;

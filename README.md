@@ -108,9 +108,10 @@ the others, and go back to full screen when you return to them.
 
 **Window names** above the windows are off, as on the Mac; turn them on from the bar icon.
 
-**Dialogs and password prompts** never wait unseen behind the canvas: one that opens while you're
-zoomed out brings you back to it. A window pinned above the rest (picture in picture) stays above
-the canvas too.
+**Dialogs and password prompts** never wait unseen behind the canvas: a dialog of the window you
+were in, or a system password prompt, that opens while you're zoomed out brings you back to it.
+Other new windows wait on the canvas, without the keyboard. A window pinned above the rest
+(picture in picture) stays above the canvas too.
 
 **The bar icon** has the rest: Tidy Up, Centre Current Window, Restore Layout, Restore All
 Windows, auto-centring, the desktop picture, window names, Pause, which corners to use, Expanse
