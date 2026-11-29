@@ -43,7 +43,7 @@ namespace Expanse {
     std::optional<eDirection> parseDirection(const std::string& text);
     std::string               appName(const PHLWINDOW& window); // "org.gnome.Nautilus" → "Nautilus"
     bool                      sizesItself(const PHLWINDOW& window); // a VM's or remote screen's window: never resized
-    bool                      isDialog(const PHLWINDOW& window);    // a dialog, a password prompt, or pinned above the rest
+    bool                      isPrompt(const PHLWINDOW& window);    // a system password prompt, by its exact app id
     std::string               logName(const PHLWINDOW& window);     // app[address], for the log: never its title
 
     // The bottom-right overview on the canvas: every window as a block, the
@@ -248,7 +248,15 @@ namespace Expanse {
         bool                   fullyVisible(PHLWINDOW window) const;
         bool                   showsEnough(const PHLWINDOW& window); // on its screen, enough of it to work in
         bool                   pinnedAt(const Vector2D& pos) const;  // a window pinned above the canvas is there
-        void                   makeWay(const PHLWINDOW& dialog);
+        // A new window the canvas makes way for, as it was when let through.
+        struct SDialog {
+            PHLWINDOWREF window;
+            PHLWINDOWREF parent; // the window you had focused, that it's a dialog of
+            bool         prompt = false;
+        };
+        std::optional<SDialog> dialogFor(const PHLWINDOW& window) const;
+        PHLWINDOW              stillDialog(const SDialog& dialog) const; // the window, unless it's gone or its parent changed
+        void                   makeWay(const SDialog& dialog);
         PHLWINDOW              nearest(eDirection direction, const CBox& from, PHLWINDOW exclude) const;
         std::optional<SSpacesBar> spacesBarBeside(const PHLMONITOR& monitor, const PHLWORKSPACE& current, const SMinimap& map) const;
         bool                   interruptDive(); // input during a dive leaves you on the canvas, as on the Mac
@@ -329,7 +337,8 @@ namespace Expanse {
         // can see that you click, or dive into, gets focus without the view
         // moving to centre it. Over at the next glide, zoom or screen change.
         bool                   m_viewPlaced = false;
-        PHLWINDOWREF           m_dialog; // opened during a glide: gone to once it lands
+        std::optional<SDialog> m_dialog; // opened during a glide: gone to once it lands
+        PHLWINDOWREF           m_focusedAtOpen; // focused as the canvas came up: only its dialogs take the keyboard
         bool                   m_autoCentre   = true;
         std::optional<bool>    m_wallpaper;
         std::optional<bool>    m_names;

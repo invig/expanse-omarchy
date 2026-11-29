@@ -1576,11 +1576,14 @@ settle()
 vm(f"kill {client(PIN)['pid']}")
 wait(1)
 
-# A password prompt (or dialog) opening while zoomed out brings you back to it.
+# A window that only calls itself a password prompt opening while zoomed out
+# doesn't take the keyboard: only exact system prompts, and dialogs of the
+# window you had focused, do.
 zoom_out()
 open_app(PROMPT, "500 260")
 wait(1)
-check("a password prompt opening while zoomed out brings you back to it", ctl()["state"] == "idle" and active() == PROMPT, f"{ctl()['state']} {active()}")
+check("a window named like a password prompt opening while zoomed out leaves the canvas up", ctl()["state"] == "overview", f"{ctl()['state']} {active()}")
+qmp("key", "esc")
 settle()
 vm(f"kill {client(PROMPT)['pid']}")
 wait(1)
