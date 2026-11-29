@@ -230,7 +230,7 @@ hyprctl expanse toggle            # zoom out / back
 hyprctl expanse tidy
 hyprctl expanse hop left          # left | right | up | down
 hyprctl expanse centre            # the window you're in, to the middle
-hyprctl expanse focus firefox     # an app's window (or address:0x… from hyprctl clients)
+hyprctl expanse focus firefox     # an app's window, by its exact class (or address:0x… from hyprctl clients)
 hyprctl expanse space 2           # a workspace's canvas, zoomed out
 hyprctl expanse layout            # the saved layouts; layout 0 restores the newest (1, 2: older)
 hyprctl expanse pause             # windows back to Hyprland's layout

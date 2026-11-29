@@ -295,8 +295,10 @@ static std::string ctlCommand(eHyprCtlOutputFormat, std::string request) {
         Expanse::Render::prepareLabels();
     }
     else if (verb == "focus") {
-        // The newest window whose app matches, as expanse://focus?app= on the
-        // Mac; or, as ?id=, one window by its address (from hyprctl clients).
+        // The newest window whose app id is the one asked for, as
+        // expanse://focus?app= on the Mac; or, as ?id=, one window by its
+        // address (from hyprctl clients). Apps choose their own ids, so only an
+        // exact one counts: a window whose id merely contains the name isn't it.
         std::string app;
         std::getline(words >> std::ws, app);
         const bool ADDRESS = app.starts_with("address:");
@@ -304,10 +306,11 @@ static std::string ctlCommand(eHyprCtlOutputFormat, std::string request) {
             std::ranges::transform(text, text.begin(), [](unsigned char c) { return std::tolower(c); });
             return text;
         };
-        PHLWINDOW match;
+        const std::string WANTED = LOWER(app);
+        PHLWINDOW         match;
         for (const auto& window : g_canvas.canvasWindows())
             if (ADDRESS ? app == std::format("address:0x{:x}", reinterpret_cast<uintptr_t>(window.get())) :
-                          !app.empty() && (LOWER(window->m_class).contains(LOWER(app)) || LOWER(window->m_initialClass).contains(LOWER(app))))
+                          !app.empty() && (LOWER(window->m_class) == WANTED || LOWER(window->m_initialClass) == WANTED))
                 match = window;
         if (!match)
             return std::format("no window of {} on this canvas\n", app);
