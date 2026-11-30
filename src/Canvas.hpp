@@ -42,7 +42,7 @@ namespace Expanse {
 
     std::optional<eDirection> parseDirection(const std::string& text);
     std::string               appName(const PHLWINDOW& window); // "org.gnome.Nautilus" → "Nautilus"
-    bool                      sizesItself(const PHLWINDOW& window); // a VM's or remote screen's window: never resized
+    bool                      sizesItself(const PHLWINDOW& window); // a VM's or remote screen's window: only shrunk to fit the screen
     bool                      isDialog(const PHLWINDOW& window);    // a dialog, a password prompt, or pinned above the rest
     std::string               logName(const PHLWINDOW& window);     // app[address], for the log: never its title
 
@@ -289,6 +289,7 @@ namespace Expanse {
         void                   fitLayoutToScreen(bool tidy, const std::optional<std::vector<PHLWINDOW>>& rederiving = std::nullopt, const Spots* spots = nullptr);
         Vector2D               homeSize(const STracked& entry, const PHLWINDOW& window) const;
         Vector2D               fittedSize(const STracked& entry, const PHLWINDOW& window, const Vector2D& screen) const;
+        Vector2D               lastFitSize(const STracked& entry, const PHLWINDOW& window, const Vector2D& fitted) const;
         std::vector<CBox>      fittedFrames(const std::vector<PHLWINDOW>& windows, const Spots& spots);
         Spots                  canvasSpots(const std::vector<PHLWINDOW>& windows) const;
         void                   rehomeStrays(const std::vector<PHLWINDOW>& windows, const Spots& spots);

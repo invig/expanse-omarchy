@@ -294,10 +294,10 @@ namespace Expanse {
         const CBox NOW    = goalBox(window);
         layout.x          = std::round(FRAME.x + (layout.x - NOW.x));
         layout.y          = std::round(FRAME.y + (layout.y - NOW.y));
-        if (!sizesItself(window)) {
-            layout.w += FRAME.w - NOW.w;
-            layout.h += FRAME.h - NOW.h;
-        }
+        // A VM window keeps a size it picked since, only never a bigger one.
+        const Vector2D SIZE = sizesItself(window) ? Vector2D{std::min(FRAME.w, NOW.w), std::min(FRAME.h, NOW.h)} : FRAME.size();
+        layout.w += SIZE.x - NOW.w;
+        layout.h += SIZE.y - NOW.h;
         g_layoutManager->setTargetGeom(layout, TARGET);
         TARGET->warpPositionSize();
         damage();
