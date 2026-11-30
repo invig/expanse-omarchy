@@ -155,8 +155,9 @@ namespace Expanse {
     bool sizesItself(const PHLWINDOW& window) {
         // Apps whose window follows a display somewhere else (a VM, a remote
         // desktop): they size it to match, and resizing it makes them change
-        // that display's resolution. Their size is left alone, and whatever
-        // size they choose is theirs.
+        // that display's resolution. Whatever size they choose is theirs, up
+        // to the screen: any client can claim one of these app ids, so one
+        // bigger than the screen is still shrunk to fit.
         static const std::set<std::string> APPS = {
             "virt-manager", "remote-viewer", "virt-viewer", "org.gnome.boxes", "virtualbox machine", "virtualboxvm", "vmware", "vmplayer", "org.remmina.remmina",
             "org.gnome.connections", "com.moonlight_stream.moonlight", "xfreerdp", "wlfreerdp", "sdl-freerdp", "vncviewer", "org.kde.krdc", "rustdesk", "anydesk",

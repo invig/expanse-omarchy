@@ -157,12 +157,21 @@ namespace Expanse {
     }
 
     Vector2D CCanvas::fittedSize(const STracked& entry, const PHLWINDOW& window, const Vector2D& screen) const {
-        // What fitting gives it on a screen of this size: the size you chose,
-        // capped at the screen.
-        if (sizesItself(window))
-            return goalBox(window).size();
-        const Vector2D CHOSEN = entry.preferred.x > 0 ? entry.preferred : goalBox(window).size();
+        // What fitting gives it on a screen of this size: the size you chose
+        // (a VM window's own), capped at the screen.
+        const Vector2D CHOSEN = homeSize(entry, window);
         return {std::min(CHOSEN.x, std::round(screen.x - SCREEN_MARGIN * 2)), std::min(CHOSEN.y, std::round(screen.y - SCREEN_MARGIN * 2))};
+    }
+
+    Vector2D CCanvas::lastFitSize(const STracked& entry, const PHLWINDOW& window, const Vector2D& fitted) const {
+        // The size the last fit, for a screen of `fitted`, gave it. Bigger
+        // than that screen, no fit gave it the size it has (its app grew it
+        // since, or it was never fitted): it's where it is at that size, and
+        // the windows beside it are placed from that.
+        const Vector2D NOW = goalBox(window).size();
+        if (NOW.x > std::round(fitted.x - SCREEN_MARGIN * 2) + ROUNDING || NOW.y > std::round(fitted.y - SCREEN_MARGIN * 2) + ROUNDING)
+            return NOW;
+        return fittedSize(entry, window, fitted);
     }
 
     CCanvas::Spots CCanvas::canvasSpots(const std::vector<PHLWINDOW>& windows) const {
@@ -181,7 +190,7 @@ namespace Expanse {
         for (size_t i = 0; i < windows.size(); ++i) {
             const auto* ENTRY = tracked(windows[i]);
             const auto  SPOT  = spots[i].second - (ENTRY ? ENTRY->fitPush : Vector2D{});
-            frames.push_back({SPOT, ENTRY && FITTED ? fittedSize(*ENTRY, windows[i], *FITTED) : goalBox(windows[i]).size()});
+            frames.push_back({SPOT, ENTRY && FITTED ? lastFitSize(*ENTRY, windows[i], *FITTED) : goalBox(windows[i]).size()});
         }
         return frames;
     }
@@ -198,7 +207,7 @@ namespace Expanse {
             const auto* ENTRY = tracked(windows[i]);
             homes.push_back(ENTRY->homeKnown ? std::optional{ENTRY->home} : std::nullopt);
             homeSizes.push_back(homeSize(*ENTRY, windows[i]));
-            sizes.push_back(FITTED ? fittedSize(*ENTRY, windows[i], *FITTED) : goalBox(windows[i]).size());
+            sizes.push_back(FITTED ? lastFitSize(*ENTRY, windows[i], *FITTED) : goalBox(windows[i]).size());
         }
         std::string names;
         for (const size_t I : Arrange::rehome(HERE, homes, homeSizes, sizes)) {
@@ -213,13 +222,16 @@ namespace Expanse {
 
     void CCanvas::resizeWindow(const PHLWINDOW& window, const Vector2D& size) {
         const auto TARGET = window->layoutTarget();
-        if (!TARGET || !TARGET->floating() || sizesItself(window))
+        if (!TARGET || !TARGET->floating())
             return;
         noteOriginal(window);
         CBox       layout = TARGET->position();
         const CBox NOW    = goalBox(window);
-        layout.w += size.x - NOW.w;
-        layout.h += size.y - NOW.h;
+        // A VM window is only ever shrunk (its guest display follows), and
+        // still shrunk: any client can claim a VM's app id.
+        const Vector2D TO = sizesItself(window) ? Vector2D{std::min(size.x, NOW.w), std::min(size.y, NOW.h)} : size;
+        layout.w += TO.x - NOW.w;
+        layout.h += TO.y - NOW.h;
         g_layoutManager->setTargetGeom(layout, TARGET);
         TARGET->warpPositionSize();
         if (auto* entry = tracked(window))
@@ -228,17 +240,16 @@ namespace Expanse {
 
     void CCanvas::fitToScreen(const PHLWINDOW& window) {
         // Shrink a window that doesn't fit the screen; grow it back toward the
-        // size you chose. It keeps its centre.
-        if (sizesItself(window))
-            return;
+        // size you chose (a VM window, only the first). It keeps its centre.
         noteOriginal(window);
         noteSizes();
         const auto* ENTRY = tracked(window);
         if (!ENTRY)
             return;
-        const CBox     AREA = usableArea();
-        const Vector2D SIZE = {std::round(std::min(ENTRY->preferred.x, AREA.w - SCREEN_MARGIN * 2)), std::round(std::min(ENTRY->preferred.y, AREA.h - SCREEN_MARGIN * 2))};
-        const CBox     NOW  = goalBox(window);
+        const CBox     AREA   = usableArea();
+        const Vector2D CHOSEN = homeSize(*ENTRY, window);
+        const Vector2D SIZE   = {std::round(std::min(CHOSEN.x, AREA.w - SCREEN_MARGIN * 2)), std::round(std::min(CHOSEN.y, AREA.h - SCREEN_MARGIN * 2))};
+        const CBox     NOW    = goalBox(window);
         if (std::abs(SIZE.x - NOW.w) <= 1 && std::abs(SIZE.y - NOW.h) <= 1)
             return;
         resizeWindow(window, SIZE);
@@ -294,7 +305,8 @@ namespace Expanse {
         for (size_t i = 0; i < WINDOWS.size(); ++i) {
             const auto&    window = WINDOWS[i];
             const auto*    ENTRY  = tracked(window);
-            const Vector2D SIZE   = {std::round(std::min(ENTRY->preferred.x, MAXSIZE.x)), std::round(std::min(ENTRY->preferred.y, MAXSIZE.y))};
+            const Vector2D CHOSEN = homeSize(*ENTRY, window);
+            const Vector2D SIZE   = {std::round(std::min(CHOSEN.x, MAXSIZE.x)), std::round(std::min(CHOSEN.y, MAXSIZE.y))};
             const CBox     NOW    = goalBox(window);
             if (std::abs(SIZE.x - NOW.w) > 1 || std::abs(SIZE.y - NOW.h) > 1)
                 resizeWindow(window, SIZE);
@@ -316,7 +328,7 @@ namespace Expanse {
             // overlap to push.
             std::vector<Vector2D> was, now;
             for (const auto& window : WINDOWS) {
-                was.push_back(fittedSize(*tracked(window), window, *FITTED));
+                was.push_back(lastFitSize(*tracked(window), window, *FITTED));
                 now.push_back(fittedSize(*tracked(window), window, AREA.size()));
             }
             const auto BEFORE = Arrange::derive(home, was);
