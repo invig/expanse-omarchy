@@ -26,9 +26,16 @@ clean:
 	rm -rf $(OUT) $(OUT).next .build
 
 .PHONY: test
-test: .build/nearest_test .build/store_test
+test: .build/nearest_test .build/store_test .build/layout_overlay_test
 	.build/nearest_test
 	.build/store_test
+	.build/layout_overlay_test
+
+LAYOUT_OVERLAY_SRC = tests/layout_overlay_test.cpp src/Canvas.cpp src/CanvasInput.cpp src/CanvasStore.cpp src/CanvasScreen.cpp src/CanvasSpaces.cpp src/Mode.cpp src/Arrange.cpp src/Nearest.cpp src/Store.cpp src/Json.cpp src/Log.cpp src/Later.cpp src/HotCorner.cpp
+
+.build/layout_overlay_test: $(LAYOUT_OVERLAY_SRC) $(HEADERS) tests/stubs/expanse_fixture.hpp
+	@mkdir -p .build
+	$(CXX) -std=c++2b -O1 -g -I tests/stubs $(LAYOUT_OVERLAY_SRC) -o $@ `pkg-config --cflags --libs hyprutils`
 
 .build/nearest_test: tests/nearest_test.cpp src/Nearest.cpp src/Nearest.hpp
 	@mkdir -p .build
