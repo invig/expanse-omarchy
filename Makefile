@@ -25,10 +25,21 @@ $(OUT): $(SOURCES) $(HEADERS)
 clean:
 	rm -rf $(OUT) $(OUT).next .build
 
-.PHONY: test
-test: .build/nearest_test .build/store_test
+.PHONY: test test-app-id-placement
+test: .build/nearest_test .build/store_test test-app-id-placement
 	.build/nearest_test
 	.build/store_test
+
+# Fails until a new window is anchored to its own process, not to a copied app id.
+# Needs hyprutils (pkg-config), pixman, and wayland-server.
+PLACEMENT_SRC = src/Canvas.cpp src/CanvasInput.cpp src/CanvasStore.cpp src/CanvasScreen.cpp src/CanvasSpaces.cpp src/Arrange.cpp src/Nearest.cpp src/Store.cpp src/Json.cpp src/Later.cpp src/Log.cpp
+.build/app_id_placement_test: tests/app_id_placement_test.cpp tests/support/expanse_test_hyprland.hpp $(PLACEMENT_SRC) $(HEADERS)
+	@mkdir -p .build
+	$(CXX) -std=c++2b -O1 -g -Wno-narrowing -I tests/support -I src tests/app_id_placement_test.cpp $(PLACEMENT_SRC) -o $@ \
+		`pkg-config --cflags --libs hyprutils pixman-1 wayland-server`
+
+test-app-id-placement: .build/app_id_placement_test
+	.build/app_id_placement_test
 
 .build/nearest_test: tests/nearest_test.cpp src/Nearest.cpp src/Nearest.hpp
 	@mkdir -p .build
