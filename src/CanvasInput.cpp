@@ -696,6 +696,9 @@ namespace Expanse {
         // on release; focus that follows the mouse never moves the canvas.
         if (reason != Desktop::FOCUS_REASON_FFM)
             m_inWindow = window;
+        std::erase_if(m_focusOrder, [&](const PHLWINDOWREF& ref) { return !ref.lock() || ref.lock() == window; });
+        if (window)
+            m_focusOrder.emplace_back(window);
         if (m_paused || live() || reason == Desktop::FOCUS_REASON_FFM || reason == Desktop::FOCUS_REASON_CLICK || std::chrono::steady_clock::now() < m_settledAt ||
             !g_pCompositor || !g_pCompositor->m_wlEventLoop)
             return;

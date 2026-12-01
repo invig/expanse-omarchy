@@ -99,6 +99,12 @@ namespace Expanse {
         return {window->position(IGeometric::GEOMETRIC_GOAL), window->size(IGeometric::GEOMETRIC_GOAL)};
     }
 
+    // An app's windows from one process. The pid comes first: it holds no ':',
+    // so no app id can make another process's key.
+    static std::string appKey(const PHLWINDOW& window) {
+        return std::format("{}:{}", window->getPID(), window->m_initialClass);
+    }
+
     // Where it's drawn this frame, mid-animation included.
     static CBox drawnBox(const PHLWINDOW& window) {
         return {window->position(IGeometric::GEOMETRIC_CURRENT), window->size(IGeometric::GEOMETRIC_CURRENT)};
@@ -723,7 +729,7 @@ namespace Expanse {
         for (const auto& ref : WAITING)
             later([this, ref] {
                 if (const auto WINDOW = ref.lock(); WINDOW && !m_paused)
-                    placeNewWindow(WINDOW, nullptr);
+                    placeNewWindow(WINDOW, nullptr, false);
             });
     }
 
@@ -1007,14 +1013,20 @@ namespace Expanse {
         return nullptr;
     }
 
-    PHLWINDOW CCanvas::sourceOf(PHLWINDOW window) const {
-        // The window a new one came from: its app's front window in view,
+    CCanvas::SSource CCanvas::sourceOf(PHLWINDOW window) const {
+        // The window a new one came from: the one of its process you were in
+        // last, wherever it is. Any app can claim another's app id, so that
+        // alone says nothing. Else the window you were in last, if in view,
         // else the window in front.
+        if (const pid_t PID = window->getPID(); PID > 0)
+            for (const auto& ref : m_focusOrder | std::views::reverse)
+                if (const auto OTHER = ref.lock(); OTHER && OTHER != window && isCanvasWindow(OTHER) && OTHER->getPID() == PID)
+                    return {OTHER, true};
         const CBox VIEW = live() ? viewInCanvas() : usableArea();
-        for (const auto& other : canvasWindows() | std::views::reverse)
-            if (other != window && other->m_initialClass == window->m_initialClass && !canvasBox(other).intersection(VIEW).empty())
-                return other;
-        return topWindowInView(window);
+        for (const auto& ref : m_focusOrder | std::views::reverse)
+            if (const auto OTHER = ref.lock(); OTHER && OTHER != window && isCanvasWindow(OTHER) && !canvasBox(OTHER).intersection(VIEW).empty())
+                return {OTHER, false};
+        return {topWindowInView(window), false};
     }
 
     void CCanvas::onWindowOpen(PHLWINDOW window) {
@@ -1037,12 +1049,16 @@ namespace Expanse {
         // bringing its session back), may be one back from last time, with a
         // saved spot. Apps here seldom bring windows back, so one opened later,
         // with others of its app open, is new: a second terminal goes beside
-        // the first, not to where some old terminal was.
-        const auto NOW   = std::chrono::steady_clock::now();
-        const bool ALONE = std::ranges::none_of(Desktop::windowState()->windows(), [&](const PHLWINDOW& other) {
-            return other != window && other->m_isMapped && other->m_initialClass == window->m_initialClass;
-        });
-        auto&      last  = m_appOpened[window->m_initialClass];
+        // the first, not to where some old terminal was. Only its own
+        // process's windows count: another app can claim the same app id.
+        const auto  NOW   = std::chrono::steady_clock::now();
+        const pid_t PID   = window->getPID();
+        const bool  ALONE = PID <= 0 || std::ranges::none_of(Desktop::windowState()->windows(), [&](const PHLWINDOW& other) {
+                               return other != window && other->m_isMapped && other->m_initialClass == window->m_initialClass && other->getPID() == PID;
+                           });
+        // Older than a burst counts the same as never.
+        std::erase_if(m_appOpened, [&](const auto& entry) { return NOW - entry.second > BURST; });
+        auto& last = m_appOpened[appKey(window)];
         if (!ALONE && NOW - last > BURST)
             m_fresh.emplace_back(window);
         last = NOW;
@@ -1050,19 +1066,19 @@ namespace Expanse {
         // On its own workspace, showing or not (a rule or an app can open it
         // on another). With the canvas up on another workspace there's no
         // view there to open it beside; it waits (placeNewWindow).
-        PHLWINDOW ANCHOR;
+        SSource SOURCE;
         if (!live() || window->m_workspace == m_workspace.lock()) {
             SLookAt here{*this, window->m_workspace};
-            ANCHOR = sourceOf(window);
+            SOURCE = sourceOf(window);
         }
         // Out of the event: Hyprland is still mapping the window.
-        later([this, ref = PHLWINDOWREF{window}, anchor = PHLWINDOWREF{ANCHOR}] {
+        later([this, ref = PHLWINDOWREF{window}, anchor = PHLWINDOWREF{SOURCE.window}, own = SOURCE.ownProcess] {
             if (const auto WINDOW = ref.lock())
-                placeNewWindow(WINDOW, anchor.lock());
+                placeNewWindow(WINDOW, anchor.lock(), own);
         });
     }
 
-    void CCanvas::placeNewWindow(PHLWINDOW window, PHLWINDOW anchor) {
+    void CCanvas::placeNewWindow(PHLWINDOW window, PHLWINDOW anchor, bool ownProcess) {
         if (!window->m_isMapped || !window->m_workspace || window->m_workspace->m_isSpecialWorkspace || !Mode::isExpanse(window->m_workspace))
             return;
         // Mid-glide, or with the canvas up on another workspace: once the
@@ -1081,8 +1097,11 @@ namespace Expanse {
         const bool FRESH   = std::ranges::any_of(m_fresh, [&](const PHLWINDOWREF& ref) { return ref.lock() == window; });
         std::erase_if(m_fresh, [&](const PHLWINDOWREF& ref) { return !ref.lock() || ref.lock() == window; });
         // One that waited (opened mid-glide) goes beside its source as it is now.
-        if (!anchor)
-            anchor = sourceOf(window);
+        if (!anchor) {
+            const auto SOURCE = sourceOf(window);
+            anchor            = SOURCE.window;
+            ownProcess        = SOURCE.ownProcess;
+        }
 
         // A new tab in a group (Hyprland's tabbed windows) already has the
         // group's spot: placed as a new window it would move the whole group.
@@ -1121,7 +1140,9 @@ namespace Expanse {
         const auto     SOURCE  = anchor && anchor != window && isCanvasWindow(anchor) ? std::optional<CBox>{canvasBox(anchor)} : std::nullopt;
         const Vector2D NEAR    = SOURCE ? SOURCE->middle() : viewCentre().pos();
         const CBox     VISIBLE = live() ? viewInCanvas() : usableArea();
-        const auto     SPOT    = Arrange::freeSpot(BOX.size(), others, SOURCE, NEAR, VISIBLE, !m_autoCentre);
+        // Off screen, and the view after it, only beside a window of its own process.
+        const bool     FOLLOW  = ownProcess && SOURCE;
+        const auto     SPOT    = Arrange::freeSpot(BOX.size(), others, SOURCE, NEAR, VISIBLE, !m_autoCentre || !FOLLOW);
         if (!SPOT)
             return; // the first window, or nowhere free: where Hyprland put it
 
@@ -1129,7 +1150,7 @@ namespace Expanse {
         scheduleSave();
 
         // Off screen: the canvas glides to it, as to any window you go to.
-        if (SHOWING && !live() && !fullyVisible(window))
+        if (FOLLOW && SHOWING && !live() && !fullyVisible(window))
             glideToArrival(window);
     }
 
