@@ -7,6 +7,7 @@
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/Workspace.hpp>
+#include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/Window.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
@@ -305,9 +306,10 @@ namespace Expanse {
     }
 
     void CCanvas::restoreCanvas() {
-        // Full screen already: back from it gets the view (onFullscreen).
+        // Full screen already, with the keyboard: back from it gets the view (onFullscreen).
+        const auto FOCUSED = Desktop::focusState()->window();
         for (const auto& window : Desktop::windowState()->windows())
-            if (window->m_isMapped && Fullscreen::controller()->isFullscreen(window))
+            if (window->m_isMapped && window == FOCUSED && Fullscreen::controller()->isFullscreen(window))
                 m_wentFullscreen.emplace_back(window);
 
         // Each monitor's workspace is laid out for that monitor as it is.
