@@ -267,7 +267,7 @@ namespace Expanse {
         void                   restoreFullscreen();
         void                   moveWindow(PHLWINDOW window, const Vector2D& canvasPos);
         void                   raise(PHLWINDOW window);
-        void                   placeNewWindow(PHLWINDOW window, PHLWINDOW anchor);
+        void                   placeNewWindow(PHLWINDOW window, PHLWINDOW anchor, bool ownProcess);
         void                   placeUnplaced();
         Vector2D               scrolledFor(const PHLWORKSPACE& workspace) const;
         void                   noteOriginal(PHLWINDOW window);
@@ -299,7 +299,13 @@ namespace Expanse {
         void                   checkReserved(const PHLMONITOR& monitor);
         Vector2D               cameWith(const PHLWORKSPACE& workspace, const Vector2D& scroll, const Vector2D& moved) const;
         PHLWINDOW              topWindowInView(PHLWINDOW excluding) const;
-        PHLWINDOW              sourceOf(PHLWINDOW window) const;
+        // The window a new one came from. Only one of its own process (an app
+        // id is whatever the client says) may take it, and the view, off screen.
+        struct SSource {
+            PHLWINDOW window;
+            bool      ownProcess = false;
+        };
+        SSource                sourceOf(PHLWINDOW window) const;
         void                   settle(const SCamera& camera);
         void                   commit();
         void                   followWorkspace(PHLWORKSPACE workspace);
@@ -419,7 +425,8 @@ namespace Expanse {
         std::vector<PHLWINDOWREF> m_selected;
         std::vector<PHLWINDOWREF> m_unplaced; // opened while the canvas couldn't place them
         std::vector<PHLWINDOWREF> m_fresh;    // opened beside their app's others: new, not back from last time
-        std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_appOpened; // each app's last window, when it opened
+        std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_appOpened; // each process's last window of an app, when it opened (see appKey)
+        std::vector<PHLWINDOWREF> m_focusOrder; // windows by when they last had focus, the latest last
 
         // A full-screen window leaves full screen while the canvas is up
         // (Hyprland hides everything under it), and gets it back if you leave
