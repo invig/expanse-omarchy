@@ -971,16 +971,20 @@ namespace Expanse {
         // looking at, with the keyboard, wherever the view has got to
         // meanwhile: the view goes to it, as on the Mac, once it's back in its
         // box. Not when the canvas takes it out of full screen or back, nor
-        // for a request Hyprland didn't carry out.
+        // for a request Hyprland didn't carry out. Only for the window the
+        // keyboard was in both ways: any app can go full screen and back on
+        // its own, and that mustn't pull the view (and the keyboard) onto it.
         if (!window)
             return;
+        const bool FOCUSED = Desktop::focusState()->window() == window;
         std::erase_if(m_wentFullscreen, [](const PHLWINDOWREF& ref) { return !ref.lock(); });
         const bool WAS = std::erase_if(m_wentFullscreen, [&](const PHLWINDOWREF& ref) { return ref.lock() == window; }) > 0;
         if (Fullscreen::controller()->isFullscreen(window)) {
-            m_wentFullscreen.emplace_back(window);
+            if (FOCUSED)
+                m_wentFullscreen.emplace_back(window);
             return;
         }
-        if (!WAS || m_paused || m_ownFullscreenChange || live() || !g_pCompositor || !g_pCompositor->m_wlEventLoop)
+        if (!WAS || !FOCUSED || m_paused || m_ownFullscreenChange || live() || !g_pCompositor || !g_pCompositor->m_wlEventLoop)
             return;
         m_backFromFullscreen = window;
         if (!m_fullscreenTimer)
@@ -991,7 +995,7 @@ namespace Expanse {
                     const auto WINDOW = canvas->m_backFromFullscreen.lock();
                     canvas->m_backFromFullscreen.reset();
                     if (WINDOW && !canvas->m_paused && !canvas->live() && WINDOW->m_isMapped && !Fullscreen::controller()->isFullscreen(WINDOW) && WINDOW->m_workspace &&
-                        WINDOW->m_workspace->isVisible())
+                        WINDOW->m_workspace->isVisible() && Desktop::focusState()->window() == WINDOW)
                         canvas->glideTo(WINDOW);
                     return 0;
                 },
