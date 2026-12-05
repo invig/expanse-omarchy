@@ -22,4 +22,8 @@ namespace Expanse {
     // nearest first; failing that, the closest within ~35° of straight that way.
     // Boxes mostly above or below never count as left or right.
     std::optional<size_t> nearestBox(eDirection direction, const CBox& from, const std::vector<CBox>& boxes);
+
+    // nearestBox among the boxes whose `hittable` is non-zero: windows you
+    // can click and see. None when the flags don't cover every box.
+    std::optional<size_t> hopTarget(eDirection direction, const CBox& from, const std::vector<CBox>& boxes, const std::vector<uint8_t>& hittable);
 }

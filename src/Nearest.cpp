@@ -66,4 +66,21 @@ namespace Expanse {
             return inCone->first;
         return std::nullopt;
     }
+
+    std::optional<size_t> hopTarget(eDirection direction, const CBox& from, const std::vector<CBox>& boxes, const std::vector<uint8_t>& hittable) {
+        if (hittable.size() != boxes.size())
+            return std::nullopt;
+
+        std::vector<CBox>   candidates;
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < boxes.size(); ++i) {
+            if (!hittable[i])
+                continue;
+            candidates.push_back(boxes[i]);
+            indices.push_back(i);
+        }
+
+        const auto PICK = nearestBox(direction, from, candidates);
+        return PICK ? std::optional<size_t>{indices[*PICK]} : std::nullopt;
+    }
 }
