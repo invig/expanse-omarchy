@@ -17,13 +17,17 @@
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/Group.hpp>
+#include <hyprland/src/desktop/view/WLSurface.hpp>
 #include <hyprland/src/desktop/view/Window.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/layout/target/Target.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/output/Monitor.hpp>
+#include <hyprland/src/protocols/core/Compositor.hpp>
+#include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 
 #include <wayland-server-core.h>
@@ -36,6 +40,7 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <random>
 #include <ranges>
 
 namespace Expanse {
@@ -59,6 +64,14 @@ namespace Expanse {
     constexpr Vector2D MINIMAP_SIZE     = {208.0, 136.0};
     constexpr double   MINIMAP_MARGIN   = 16.0;
     constexpr auto     TEXT_SETTLE      = std::chrono::milliseconds(150); // still this long, labels are made at their size
+    // A surface you could see: drawn at least this opaque, after its
+    // alpha-modifier and hyprland-surface opacity, over at least one in
+    // VISIBLE_SHARE of the pixels sampled from SAMPLED_ROWS of its buffer,
+    // and over MIN_VISIBLE_PIXELS of it in all.
+    constexpr float    MIN_VISIBLE_ALPHA  = 0.2F;
+    constexpr size_t   VISIBLE_SHARE      = 64;
+    constexpr double   MIN_VISIBLE_PIXELS = 16.0 * 16.0;
+    constexpr int      SAMPLED_ROWS       = 128;
 
     // Omarchy's theme says whether it's light (colors.toml's mode, or the
     // older light.mode marker beside it).
@@ -141,6 +154,156 @@ namespace Expanse {
             g_pInputManager->simulateMouseMovement();
             g_pInputManager->m_forcedFocus.reset();
         }
+    }
+
+    // What Hyprland draws of a surface: the part of its buffer (in buffer
+    // pixels) left by the viewport's crop and the hyprland-surface visible
+    // region, and how opaque. None when it draws none of it.
+    struct SDrawn {
+        SP<::Render::ITexture> texture;
+        CRegion                region;
+        float                  alpha = 1.F;
+    };
+
+    static std::optional<SDrawn> drawnPart(const SP<CWLSurfaceResource>& surface) {
+        const auto HL = surface ? Desktop::View::CWLSurface::fromResource(surface) : nullptr;
+        if (!HL || !surface->m_mapped || !surface->m_current.texture || !surface->m_current.texture->ok())
+            return std::nullopt;
+
+        SDrawn drawn{.texture = surface->m_current.texture, .alpha = HL->m_alphaModifier * HL->m_overallOpacity};
+        if (drawn.alpha < MIN_VISIBLE_ALPHA)
+            return std::nullopt;
+
+        const auto&    STATE = surface->m_current;
+        const Vector2D SIZE  = drawn.texture->m_size;
+        drawn.region         = CBox{{}, SIZE};
+        if (STATE.viewport.hasSource) {
+            const Vector2D TRANSFORMED = STATE.transform % 2 == 1 ? Vector2D{SIZE.y, SIZE.x} : SIZE;
+            drawn.region.intersect(
+                CRegion{STATE.viewport.source}.scale(STATE.scale).transform(Math::wlTransformToHyprutils(Math::invertTransform(STATE.transform)), TRANSFORMED.x, TRANSFORMED.y));
+        }
+        if (!HL->m_visibleRegion.empty())
+            drawn.region.intersect(HL->m_visibleRegion);
+        if (drawn.region.empty())
+            return std::nullopt;
+        return drawn;
+    }
+
+    // Whether enough of `drawn` has pixels you could see. The buffer's alpha
+    // is read back from the texture Hyprland draws, which 0.56 makes a
+    // GL_TEXTURE_2D for shm and dmabuf buffers alike, a row at a time over
+    // SAMPLED_ROWS rows, placed afresh each time so a client can't paint
+    // only the rows that are read. Any doubt counts as not drawn.
+    static bool paintsPixels(const SDrawn& drawn) {
+        const auto& TEXTURE = drawn.texture;
+        const int   W = sc<int>(std::lround(TEXTURE->m_size.x)), H = sc<int>(std::lround(TEXTURE->m_size.y));
+        if (W <= 0 || H <= 0)
+            return false;
+        if (TEXTURE->m_opaque || TEXTURE->m_type == ::Render::TEXTURE_RGBX) {
+            double area = 0.0;
+            for (const auto& rect : drawn.region.getRects())
+                area += sc<double>(rect.x2 - rect.x1) * (rect.y2 - rect.y1);
+            return area >= MIN_VISIBLE_PIXELS;
+        }
+        if (TEXTURE->m_type != ::Render::TEXTURE_RGBA || !::Render::GL::g_pHyprOpenGL || !TEXTURE->m_texID)
+            return false;
+
+        static std::minstd_rand                                       random{std::random_device{}()};
+        const double                                                  JITTER = std::uniform_real_distribution<double>{0.0, 1.0}(random);
+        std::vector<std::pair<int, std::vector<std::pair<int, int>>>> rows; // y, and the spans of it drawn
+        size_t                                                        sampled = 0;
+        const int                                                     ROWS    = std::min(H, SAMPLED_ROWS);
+        for (int k = 0; k < ROWS; ++k) {
+            const int                        Y = std::min(H - 1, sc<int>((k + JITTER) * H / ROWS));
+            std::vector<std::pair<int, int>> spans;
+            for (const auto& rect : drawn.region.copy().intersect(CBox{0.0, sc<double>(Y), sc<double>(W), 1.0}).getRects()) {
+                const int X0 = std::clamp<int>(rect.x1, 0, W), X1 = std::clamp<int>(rect.x2, 0, W);
+                if (X1 <= X0)
+                    continue;
+                spans.emplace_back(X0, X1);
+                sampled += X1 - X0;
+            }
+            if (!spans.empty())
+                rows.emplace_back(Y, std::move(spans));
+        }
+        if (sampled == 0)
+            return false;
+        // Each sampled row stands for H / ROWS of them.
+        const size_t NEEDED = std::max({sc<size_t>(1), sampled / VISIBLE_SHARE, sc<size_t>(std::ceil(MIN_VISIBLE_PIXELS * ROWS / H))});
+        if (NEEDED > sampled)
+            return false;
+
+        const auto clearErrors = [] {
+            for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i) {}
+        };
+
+        ::Render::GL::g_pHyprOpenGL->makeEGLCurrent();
+        clearErrors();
+
+        GLint readFramebuffer = 0, packBuffer = 0, packAlignment = 4, packRowLength = 0;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer);
+        glGetIntegerv(GL_PACK_ALIGNMENT, &packAlignment);
+        glGetIntegerv(GL_PACK_ROW_LENGTH, &packRowLength);
+
+        GLuint framebuffer = 0;
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, TEXTURE->m_texID, 0);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+
+        size_t seen = 0;
+        if (glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+            GLint componentType = GL_UNSIGNED_NORMALIZED;
+            glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE, &componentType);
+            const bool           FLOAT = componentType == GL_FLOAT;
+            std::vector<uint8_t> bytes(FLOAT ? 0 : sc<size_t>(W) * 4);
+            std::vector<float>   floats(FLOAT ? sc<size_t>(W) * 4 : 0);
+            for (const auto& [Y, spans] : rows) {
+                if (FLOAT)
+                    glReadPixels(0, Y, W, 1, GL_RGBA, GL_FLOAT, floats.data());
+                else
+                    glReadPixels(0, Y, W, 1, GL_RGBA, GL_UNSIGNED_BYTE, bytes.data());
+                if (glGetError() != GL_NO_ERROR) {
+                    seen = 0;
+                    break;
+                }
+                for (const auto& [X0, X1] : spans)
+                    for (int x = X0; x < X1; ++x)
+                        if ((FLOAT ? floats[x * 4 + 3] : bytes[x * 4 + 3] / 255.F) * drawn.alpha >= MIN_VISIBLE_ALPHA)
+                            ++seen;
+                if (seen >= NEEDED)
+                    break;
+            }
+        }
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+        glDeleteFramebuffers(1, &framebuffer);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, packBuffer);
+        glPixelStorei(GL_PACK_ALIGNMENT, packAlignment);
+        glPixelStorei(GL_PACK_ROW_LENGTH, packRowLength);
+        clearErrors();
+        return seen >= NEEDED;
+    }
+
+    static bool drawsVisibly(const SP<CWLSurfaceResource>& surface) {
+        const auto DRAWN = drawnPart(surface);
+        return DRAWN && paintsPixels(*DRAWN);
+    }
+
+    bool takesFocus(const PHLWINDOW& window) {
+        const auto ROOT = window ? window->resource() : nullptr;
+        if (!ROOT)
+            return false;
+        bool takes = false;
+        ROOT->breadthfirst(
+            [&takes](SP<CWLSurfaceResource> surface, const Vector2D&, void*) {
+                takes = takes || (!surface->m_current.effectiveInputRegion().empty() && drawsVisibly(surface));
+            },
+            nullptr);
+        return takes;
     }
 
     std::string appName(const PHLWINDOW& window) {
@@ -400,23 +563,48 @@ namespace Expanse {
             return false;
 
         const auto WINDOW = windowAt(pos);
-        if (WINDOW)
+        if (WINDOW && takesFocus(WINDOW))
             glideTo(WINDOW);
         return WINDOW != nullptr;
     }
 
     PHLWINDOW CCanvas::nearest(eDirection direction, const CBox& from, PHLWINDOW exclude) const {
-        std::vector<PHLWINDOW> windows;
-        std::vector<CBox>      boxes;
+        // The keyboard goes only where Hyprland's pointer could: to a window
+        // with a surface that takes input (its effective input region, as
+        // Hyprland's hit test reads it) and that you can see.
+        std::vector<PHLWINDOW>                           windows;
+        std::vector<CBox>                                boxes;
+        std::vector<std::vector<SP<CWLSurfaceResource>>> inputs;
         for (const auto& window : canvasWindows()) {
             if (window == exclude)
                 continue;
+            std::vector<SP<CWLSurfaceResource>> surfaces;
+            if (const auto ROOT = window->resource())
+                ROOT->breadthfirst(
+                    [&surfaces](SP<CWLSurfaceResource> surface, const Vector2D&, void*) {
+                        const auto HL = Desktop::View::CWLSurface::fromResource(surface);
+                        if (HL && surface->m_mapped && !surface->m_current.effectiveInputRegion().empty() && HL->m_alphaModifier * HL->m_overallOpacity >= MIN_VISIBLE_ALPHA)
+                            surfaces.push_back(surface);
+                    },
+                    nullptr);
             windows.push_back(window);
             boxes.push_back(canvasBox(window));
+            inputs.push_back(std::move(surfaces));
         }
 
-        const auto INDEX = nearestBox(direction, from, boxes);
-        return INDEX ? windows[*INDEX] : nullptr;
+        std::vector<uint8_t> hittable(windows.size());
+        for (size_t i = 0; i < windows.size(); ++i)
+            hittable[i] = !inputs[i].empty();
+
+        // Pixels are read back from the GPU, so only for the window that would win.
+        while (true) {
+            const auto INDEX = hopTarget(direction, from, boxes, hittable);
+            if (!INDEX)
+                return nullptr;
+            if (std::ranges::any_of(inputs[*INDEX], drawsVisibly))
+                return windows[*INDEX];
+            hittable[*INDEX] = 0;
+        }
     }
 
     // MARK: Camera
@@ -663,7 +851,7 @@ namespace Expanse {
             const auto SHOWN   = [&](const PHLWINDOW& w) { return !canvasBox(w).intersection(AREA).empty(); };
             if (!(FOCUSED && isCanvasWindow(FOCUSED) && SHOWN(FOCUSED))) {
                 for (const auto& window : canvasWindows() | std::views::reverse) {
-                    if (SHOWN(window)) {
+                    if (SHOWN(window) && takesFocus(window)) {
                         Desktop::focusState()->fullWindowFocus(window, Desktop::FOCUS_REASON_CLICK);
                         break;
                     }
@@ -1667,9 +1855,15 @@ namespace Expanse {
             return nullptr;
         if (const auto BAR = spacesBar(); BAR && BAR->box.containsPoint(pos))
             return nullptr;
+        // As Hyprland's pointer at 100%: through a window where none of it
+        // takes input, or where what takes it isn't drawn.
         const auto WINDOWS = canvasWindows();
         for (const auto& window : WINDOWS | std::views::reverse) {
-            if (screenBox(window).containsPoint(pos))
+            const CBox BOX  = screenBox(window);
+            const auto ROOT = window->resource();
+            if (!BOX.containsPoint(pos) || !ROOT)
+                continue;
+            if (drawnPart(ROOT->at((pos - BOX.pos()) / scale(), true).first))
                 return window;
         }
         return nullptr;

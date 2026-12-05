@@ -45,6 +45,10 @@ namespace Expanse {
     bool                      sizesItself(const PHLWINDOW& window); // a VM's or remote screen's window: never resized
     bool                      isDialog(const PHLWINDOW& window);    // a dialog, a password prompt, or pinned above the rest
     std::string               logName(const PHLWINDOW& window);     // app[address], for the log: never its title
+    // Hyprland's pointer could focus it and you can see it: a surface of it
+    // takes input and draws visible pixels. Only such a window is given the
+    // keyboard by a choice the canvas makes for you.
+    bool                      takesFocus(const PHLWINDOW& window);
 
     // The bottom-right overview on the canvas: every window as a block, the
     // view as an outline, the zoom. Screen boxes are global logical.

@@ -259,9 +259,9 @@ namespace Expanse {
                         noteUserMove(WINDOW);
                 scheduleSave();
             }
-            // A click (no drag) on a window dives into it.
+            // A click (no drag) on a window you can see dives into it.
             if (DRAG.kind == SDrag::DRAG_WINDOW && !DRAG.moved)
-                if (const auto WINDOW = DRAG.window.lock())
+                if (const auto WINDOW = DRAG.window.lock(); WINDOW && takesFocus(WINDOW))
                     glideTo(WINDOW);
             return true;
         }
@@ -646,11 +646,15 @@ namespace Expanse {
                     return true;
                 case KEY_ENTER:
                 case KEY_KPENTER: {
-                    // Into the highlighted window, or the top one.
+                    // Into the highlighted window, or the top one you can see.
                     auto window = m_hover.lock();
-                    if (!window || !isCanvasWindow(window)) {
-                        const auto WINDOWS = canvasWindows();
-                        window             = WINDOWS.empty() ? nullptr : WINDOWS.back();
+                    if (!window || !isCanvasWindow(window) || !takesFocus(window)) {
+                        window.reset();
+                        for (const auto& candidate : canvasWindows() | std::views::reverse)
+                            if (takesFocus(candidate)) {
+                                window = candidate;
+                                break;
+                            }
                     }
                     if (window)
                         glideTo(window, true);
