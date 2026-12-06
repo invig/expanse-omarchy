@@ -4,8 +4,11 @@
 #include <chrono>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <ctime>
 #include <format>
+#include <initializer_list>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -15,8 +18,11 @@
 #include <hyprland/src/desktop/Workspace.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/devices/Tablet.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/output/Monitor.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
 
 #include <lua.hpp>
@@ -455,6 +461,109 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_listeners.push_back(events.gesture.pinch.end.listen([CANCEL](IPointer::SPinchEndEvent, Event::SCallbackInfo& info) { CANCEL(g_canvas.onPinchEnd(), info); }));
     g_listeners.push_back(events.input.keyboard.key.listen(
         [CANCEL](IKeyboard::SKeyEvent event, Event::SCallbackInfo& info) { CANCEL(g_canvas.onKey(event.keycode, event.state == WL_KEYBOARD_KEY_STATE_PRESSED), info); }));
+
+    // A pen's tip, buttons, moves and coming into range are Hyprland's own
+    // events, not mouse ones: a cancelled mouse move only stops Hyprland
+    // refocusing, and the pen still goes to the window that had the pointer.
+    // So, zoomed out, a pen event is swallowed as a click would be wherever
+    // the pen is, and wherever the pointer is (where Hyprland sends the pen
+    // when it doesn't move the pointer first).
+    //
+    // Where the pen puts the pointer, as Hyprland's warpAbsolute
+    // (pointer/PointerManager.cpp) and transformToActiveRegion
+    // (managers/input/Tablets.cpp) work it out; a relative pen moves the
+    // pointer from where it is. Axes not reported are `fallback`'s. NAN for a
+    // tablet bound to an output: that's found by Hyprland's monitor rules.
+    const auto PEN_AT = [](const auto& tablet, Vector2D abs, Vector2D fallback) {
+        const Vector2D POINTER  = g_pInputManager->getMouseCoordsInternal();
+        const auto&    MONITORS = State::monitorState()->monitors();
+        if (!tablet || tablet->m_relativeInput || MONITORS.empty())
+            return POINTER;
+        if (!tablet->m_boundOutput.empty())
+            return Vector2D{NAN, NAN};
+        const CBox ACTIVE = tablet->m_activeArea;
+        if (!ACTIVE.empty()) {
+            if (!std::isnan(abs.x))
+                abs.x = (abs.x - ACTIVE.x) / (ACTIVE.w - ACTIVE.x);
+            if (!std::isnan(abs.y))
+                abs.y = (abs.y - ACTIVE.y) / (ACTIVE.h - ACTIVE.y);
+        }
+        if (!std::isnan(abs.x))
+            abs.x = std::clamp(abs.x, 0.0, 1.0);
+        if (!std::isnan(abs.y))
+            abs.y = std::clamp(abs.y, 0.0, 1.0);
+        Vector2D topLeft = MONITORS.at(0)->m_position, bottomRight = MONITORS.at(0)->m_position + MONITORS.at(0)->m_size;
+        for (size_t i = 1; i < MONITORS.size(); ++i) {
+            const CBox BOX = MONITORS[i]->logicalBox();
+            bottomRight.x  = std::max(bottomRight.x, BOX.x + BOX.w);
+            bottomRight.y  = std::max(bottomRight.y, BOX.y + BOX.h);
+            topLeft.x      = std::min(topLeft.x, BOX.x);
+            topLeft.y      = std::min(topLeft.y, BOX.y);
+        }
+        CBox area{topLeft.x, topLeft.y, bottomRight.x - topLeft.x, bottomRight.y - topLeft.y};
+        if (tablet->m_absolutePos) {
+            area.x = tablet->m_boundBox.x;
+            area.y = tablet->m_boundBox.y;
+        } else {
+            area.x += tablet->m_boundBox.x;
+            area.y += tablet->m_boundBox.y;
+        }
+        if (!tablet->m_boundBox.empty()) {
+            area.w = tablet->m_boundBox.w;
+            area.h = tablet->m_boundBox.h;
+        }
+        return Vector2D{std::isnan(abs.x) ? fallback.x : area.x + area.w * abs.x, std::isnan(abs.y) ? fallback.y : area.y + area.h * abs.y};
+    };
+    // The pointer is judged last, so the canvas's hover and any drag stay the mouse's.
+    const auto PEN_SWALLOWED = [](std::initializer_list<Vector2D> spots) {
+        if (!g_canvas.live())
+            return false;
+        bool swallow = false;
+        for (const auto& spot : spots)
+            if (std::isnan(spot.x) || std::isnan(spot.y) || g_canvas.onMouseMove(spot))
+                swallow = true;
+        const bool AT_POINTER = g_canvas.onMouseMove(g_pInputManager->getMouseCoordsInternal());
+        return swallow || AT_POINTER;
+    };
+    // Where the pen was last seen, and whether that event went through: a
+    // button or pressure has no position of its own and goes to the window
+    // Hyprland last gave the pen, which only an event that went through moved.
+    struct SPen {
+        Vector2D at{NAN, NAN};
+        bool     delivered = false;
+    };
+    const auto PEN          = std::make_shared<SPen>();
+    const auto PEN_STALE    = [PEN_SWALLOWED](const SPen& pen) { return g_canvas.live() && (!pen.delivered || PEN_SWALLOWED({pen.at})); };
+    g_listeners.push_back(events.input.tablet.proximity.listen([CANCEL, PEN_AT, PEN_SWALLOWED, PEN](CTablet::SProximityEvent event, Event::SCallbackInfo& info) {
+        // Going out of range only takes the pen from the window that has it.
+        if (!event.in)
+            return;
+        PEN->at        = PEN_AT(event.tablet, event.proximity, g_pInputManager->getMouseCoordsInternal());
+        PEN->delivered = !PEN_SWALLOWED({PEN->at});
+        CANCEL(!PEN->delivered, info);
+    }));
+    g_listeners.push_back(events.input.tablet.tip.listen([CANCEL, PEN_AT, PEN_SWALLOWED, PEN](CTablet::STipEvent event, Event::SCallbackInfo& info) {
+        PEN->at        = PEN_AT(event.tablet, event.tip, g_pInputManager->getMouseCoordsInternal());
+        PEN->delivered = !PEN_SWALLOWED({PEN->at});
+        CANCEL(!PEN->delivered, info);
+    }));
+    g_listeners.push_back(events.input.tablet.axis.listen([CANCEL, PEN_AT, PEN_SWALLOWED, PEN_STALE, PEN](CTablet::SAxisEvent event, Event::SCallbackInfo& info) {
+        const bool X = event.updatedAxes & CTablet::HID_TABLET_TOOL_AXIS_X;
+        const bool Y = event.updatedAxes & CTablet::HID_TABLET_TOOL_AXIS_Y;
+        if (!X && !Y) {
+            CANCEL(PEN_STALE(*PEN), info);
+            return;
+        }
+        // An axis not reported keeps the pointer's for Hyprland, and the pen's for the person.
+        const Vector2D ABS{X ? event.axis.x : NAN, Y ? event.axis.y : NAN};
+        const Vector2D POINTER_TO = PEN_AT(event.tablet, ABS, g_pInputManager->getMouseCoordsInternal());
+        PEN->at                   = PEN_AT(event.tablet, ABS, PEN->at);
+        PEN->delivered            = !PEN_SWALLOWED({POINTER_TO, PEN->at});
+        CANCEL(!PEN->delivered, info);
+    }));
+    g_listeners.push_back(events.input.tablet.button.listen(
+        [CANCEL, PEN_STALE, PEN](CTablet::SButtonEvent, Event::SCallbackInfo& info) { CANCEL(PEN_STALE(*PEN), info); }));
+
     g_listeners.push_back(events.window.active.listen([](PHLWINDOW window, Desktop::eFocusReason reason) { g_canvas.onFocus(window, reason); }));
     g_listeners.push_back(events.window.openLate.listen([](PHLWINDOW window) {
         g_canvas.onWindowOpen(window);
