@@ -711,9 +711,13 @@ namespace Expanse {
     }
 
     bool CCanvas::pinnedAt(const Vector2D& pos) const {
+        // A pointer lock or confinement keeps Hyprland's pointer focus on the
+        // focused window, which would get input meant for another one.
+        const bool HELD    = g_pInputManager->isConstrained();
+        const auto FOCUSED = Desktop::focusState()->window();
         const auto MONITOR = m_monitor.lock();
         for (const auto& window : Desktop::windowState()->windows())
-            if (window->m_isMapped && window->m_pinned && !window->isHidden() && window->m_monitor.lock() == MONITOR &&
+            if (window->m_isMapped && window->m_pinned && !window->isHidden() && window->m_monitor.lock() == MONITOR && (!HELD || window == FOCUSED) &&
                 CBox{window->position(Desktop::View::IGeometric::GEOMETRIC_GOAL), window->size(Desktop::View::IGeometric::GEOMETRIC_GOAL)}.containsPoint(pos))
                 return true;
         return false;
