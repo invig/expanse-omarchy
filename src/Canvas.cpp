@@ -226,6 +226,8 @@ namespace Expanse {
         m_selected.clear();
         m_drag = {};
         m_guides.clear();
+        m_keyboardWindow = Desktop::focusState()->window();
+        m_mappedWhileUp.clear();
         leaveFullscreen();
         floatTiledWindows();
         m_camera = homeCamera();
@@ -656,18 +658,27 @@ namespace Expanse {
             Desktop::focusState()->fullWindowFocus(FULLSCREEN, Desktop::FOCUS_REASON_CLICK);
             restoreFullscreen();
         } else if (!TARGET || !TARGET->m_isMapped) {
-            // Back without picking one: the focused window if it's in view,
-            // else the top one that is.
-            const auto FOCUSED = Desktop::focusState()->window();
-            const CBox AREA    = usableArea();
-            const auto SHOWN   = [&](const PHLWINDOW& w) { return !canvasBox(w).intersection(AREA).empty(); };
-            if (!(FOCUSED && isCanvasWindow(FOCUSED) && SHOWN(FOCUSED))) {
+            // Back without picking one: the window you were in if it's in
+            // view, else the top one that is. One that opened with the canvas
+            // up isn't one you went to.
+            const auto KEPT   = m_keyboardWindow.lock();
+            const CBox AREA   = usableArea();
+            const auto SHOWN  = [&](const PHLWINDOW& w) { return !canvasBox(w).intersection(AREA).empty(); };
+            const auto MAPPED = [&](const PHLWINDOW& w) { return std::ranges::any_of(m_mappedWhileUp, [&](const PHLWINDOWREF& ref) { return ref.lock() == w; }); };
+            if (KEPT && KEPT->m_isMapped && isCanvasWindow(KEPT) && SHOWN(KEPT))
+                keepKeyboard();
+            else {
+                PHLWINDOW top;
                 for (const auto& window : canvasWindows() | std::views::reverse) {
-                    if (SHOWN(window)) {
-                        Desktop::focusState()->fullWindowFocus(window, Desktop::FOCUS_REASON_CLICK);
+                    if (!MAPPED(window) && SHOWN(window)) {
+                        top = window;
                         break;
                     }
                 }
+                if (top)
+                    Desktop::focusState()->fullWindowFocus(top, Desktop::FOCUS_REASON_CLICK);
+                else
+                    keepKeyboard();
             }
         } else {
             if (m_fromKeyboard)
@@ -698,6 +709,13 @@ namespace Expanse {
             });
         }
         m_dialog.reset();
+    }
+
+    void CCanvas::keepKeyboard() {
+        const auto KEPT = m_keyboardWindow.lock();
+        if (Desktop::focusState()->window() == KEPT || (KEPT && !KEPT->m_isMapped))
+            return;
+        Desktop::focusState()->fullWindowFocus(KEPT, Desktop::FOCUS_REASON_CLICK);
     }
 
     void CCanvas::makeWay(const PHLWINDOW& dialog) {
@@ -1018,6 +1036,19 @@ namespace Expanse {
     }
 
     void CCanvas::onWindowOpen(PHLWINDOW window) {
+        // Hyprland focuses a window as it maps. With the canvas up, the
+        // keyboard goes back to the window you were in; only a dialog the
+        // canvas makes way for keeps it.
+        if (!m_paused && window && live()) {
+            if (!window->isX11OverrideRedirect() && isDialog(window)) {
+                if (Desktop::focusState()->window() == window)
+                    m_keyboardWindow = window;
+            } else {
+                m_mappedWhileUp.emplace_back(window);
+                keepKeyboard();
+            }
+        }
+
         // A dialog opening while the canvas is up would wait unseen, the
         // canvas having the keyboard: the canvas makes way for it.
         if (!m_paused && window && live() && !window->isX11OverrideRedirect() && isDialog(window))

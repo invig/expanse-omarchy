@@ -461,6 +461,13 @@ namespace Expanse {
         } m_press;
         PHLWINDOWREF           m_inWindow; // focused by a click or the keyboard, not by the pointer passing over
 
+        // With the canvas up, the keyboard stays with the window that had it
+        // as the canvas came up (or that you or Hyprland moved it to since):
+        // a window mapping, or an app asking to be activated, doesn't keep it.
+        PHLWINDOWREF              m_keyboardWindow;
+        std::vector<PHLWINDOWREF> m_mappedWhileUp;
+        void                      keepKeyboard();
+
         // Focus often bounces between windows for a moment (an app opening a
         // document, a window closing): keyboard focus is acted on once it settles.
         wl_event_source*       m_focusTimer = nullptr;

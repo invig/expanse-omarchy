@@ -696,6 +696,18 @@ namespace Expanse {
         // on release; focus that follows the mouse never moves the canvas.
         if (reason != Desktop::FOCUS_REASON_FFM)
             m_inWindow = window;
+        if (live()) {
+            // A mapping window is put back in onWindowOpen, once Hyprland is
+            // done mapping it; an app activating itself, out of this event.
+            if (reason == Desktop::FOCUS_REASON_DESKTOP_STATE_CHANGE) {
+                if (window != m_keyboardWindow.lock())
+                    later([this] {
+                        if (live())
+                            keepKeyboard();
+                    });
+            } else if (reason != Desktop::FOCUS_REASON_NEW_WINDOW && reason != Desktop::FOCUS_REASON_FFM)
+                m_keyboardWindow = window;
+        }
         if (m_paused || live() || reason == Desktop::FOCUS_REASON_FFM || reason == Desktop::FOCUS_REASON_CLICK || std::chrono::steady_clock::now() < m_settledAt ||
             !g_pCompositor || !g_pCompositor->m_wlEventLoop)
             return;
