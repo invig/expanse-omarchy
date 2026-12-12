@@ -102,6 +102,7 @@ namespace Expanse {
         }
 
         if (m_drag.kind != SDrag::DRAG_NONE) {
+            releasePointer();
             dragMove(pos);
             return true;
         }
@@ -110,6 +111,8 @@ namespace Expanse {
         // pinned above the canvas is its own.
         if (!onCanvasMonitor(pos) || pinnedAt(pos))
             return false;
+
+        releasePointer();
 
         const auto HOVER = windowAt(pos);
         if (HOVER != m_hover.lock()) {
@@ -717,6 +720,26 @@ namespace Expanse {
                 CBox{window->position(Desktop::View::IGeometric::GEOMETRIC_GOAL), window->size(Desktop::View::IGeometric::GEOMETRIC_GOAL)}.containsPoint(pos))
                 return true;
         return false;
+    }
+
+    bool CCanvas::swallowsMoveAt(const Vector2D& pos) const {
+        return live() && (m_drag.kind != SDrag::DRAG_NONE || (onCanvasMonitor(pos) && !pinnedAt(pos)));
+    }
+
+    // Hyprland sends relative-pointer motion to the client with pointer focus
+    // before the move event the canvas swallows, and a swallowed move never
+    // moves that focus. So while the canvas swallows moves, no client may
+    // keep it, or that client sees every move made on the canvas.
+    void CCanvas::releasePointer() {
+        if (g_pSeatManager->m_state.pointerFocus || g_pSeatManager->m_state.pointerFocusResource)
+            g_pSeatManager->setPointerFocus(nullptr, {});
+    }
+
+    // Focus can come back without a move: a client with keyboard focus that
+    // locks or confines the pointer takes pointer focus too.
+    void CCanvas::onPointerFocus() {
+        if (swallowsMoveAt(pointer()))
+            releasePointer();
     }
 
     bool CCanvas::showsEnough(const PHLWINDOW& window) {

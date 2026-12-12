@@ -16,6 +16,7 @@
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/view/Window.hpp>
 #include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
 
@@ -35,6 +36,16 @@ using namespace Expanse;
 
 static std::vector<CHyprSignalListener> g_listeners;
 static SP<SHyprCtlCommand>              g_ctlCommand;
+
+// The tests' stand-in seat has no events.
+template <class T>
+concept HasPointerFocusChange = requires(T& seat) { seat.m_events.pointerFocusChange.listen([] {}); };
+
+template <class T>
+static void listenPointerFocus(T* seat) {
+    if constexpr (HasPointerFocusChange<T>)
+        g_listeners.push_back(seat->m_events.pointerFocusChange.listen([] { g_canvas.onPointerFocus(); }));
+}
 
 // Lua: each function returns its action, as hl.dsp.* do, for hl.bind and
 // hyprctl dispatch alike.
@@ -444,6 +455,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         g_hotCorner.onMouseMove(pos);
         CANCEL(g_canvas.onMouseMove(pos), info);
     }));
+    listenPointerFocus(g_pSeatManager);
     g_listeners.push_back(events.input.mouse.button.listen([CANCEL](IPointer::SButtonEvent event, Event::SCallbackInfo& info) {
         g_hotCorner.onButton(event.state == WL_POINTER_BUTTON_STATE_PRESSED);
         CANCEL(g_canvas.onMouseButton(event.button, event.state == WL_POINTER_BUTTON_STATE_PRESSED), info);
