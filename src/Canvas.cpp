@@ -253,7 +253,7 @@ namespace Expanse {
         m_hover.reset();
         m_returnCamera.reset();
         m_animating = false;
-        m_state     = STATE_OVERVIEW;
+        setState(STATE_OVERVIEW);
         damage();
     }
 
@@ -419,6 +419,13 @@ namespace Expanse {
         return INDEX ? windows[*INDEX] : nullptr;
     }
 
+    void CCanvas::setState(eState state) {
+        const bool STARTS = !live() && state != STATE_IDLE;
+        m_state           = state;
+        if (STARTS)
+            onPointerFocus();
+    }
+
     // MARK: Camera
 
     void CCanvas::animateTo(const SCamera& to, eState state, double seconds) {
@@ -427,7 +434,7 @@ namespace Expanse {
         m_animStart   = std::chrono::steady_clock::now();
         m_animSeconds = seconds;
         m_animating   = true;
-        m_state       = state;
+        setState(state);
         m_animFrames  = {};
         damage();
 

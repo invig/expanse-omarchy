@@ -149,6 +149,7 @@ namespace Expanse {
         // Input; true swallows the event
         void                   onPreRender(PHLMONITOR monitor);
         bool                   onMouseMove(const Vector2D& pos);
+        void                   onPointerFocus(); // the seat's pointer focus changed
         bool                   onMouseButton(uint32_t button, bool pressed);
         bool                   onAxis(const IPointer::SAxisEvent& event);
         bool                   onPinchBegin();
@@ -248,6 +249,9 @@ namespace Expanse {
         bool                   fullyVisible(PHLWINDOW window) const;
         bool                   showsEnough(const PHLWINDOW& window); // on its screen, enough of it to work in
         bool                   pinnedAt(const Vector2D& pos) const;  // a window pinned above the canvas is there
+        void                   releasePointer();                     // no client has pointer focus
+        void                   setState(eState state);
+        bool                   swallowsMoveAt(const Vector2D& pos) const;
         void                   makeWay(const PHLWINDOW& dialog);
         PHLWINDOW              nearest(eDirection direction, const CBox& from, PHLWINDOW exclude) const;
         std::optional<SSpacesBar> spacesBarBeside(const PHLMONITOR& monitor, const PHLWORKSPACE& current, const SMinimap& map) const;

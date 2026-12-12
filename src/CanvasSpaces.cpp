@@ -211,7 +211,7 @@ namespace Expanse {
         // This workspace's canvas, zoomed out to every window.
         m_hover        = Desktop::focusState()->window();
         m_returnCamera = m_camera;
-        m_state        = STATE_OVERVIEW;
+        setState(STATE_OVERVIEW);
         setCamera(fitCamera(OVERVIEW_MAX_SCALE));
         placeUnplaced();
     }
