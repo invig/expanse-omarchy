@@ -87,6 +87,22 @@ namespace Expanse {
         return LAYER && LAYER->m_layer <= 1; // background, bottom
     }
 
+    // A layer popup, or a top or overlay layer surface taking input, at pos:
+    // drawn above the canvas, so what you click there is it, not the window
+    // under it. Hit-tested as Hyprland's own pointer focus does, rather than
+    // read from the seat, whose focus stays put while the canvas swallows moves.
+    static bool layerAt(const Vector2D& pos) {
+        const auto MONITOR = monitorAt(pos);
+        if (!MONITOR)
+            return false;
+        const auto& hit = Desktop::viewState()->hitTest();
+        Vector2D    local;
+        PHLLS       found;
+        return hit.layerPopupSurfaceAt(pos, MONITOR, &local, &found) ||
+            hit.layerSurfaceAt(pos, &MONITOR->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY], &local, &found) ||
+            hit.layerSurfaceAt(pos, &MONITOR->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_TOP], &local, &found);
+    }
+
     bool CCanvas::onMouseMove(const Vector2D& pos) {
         if (!live()) {
             // The workspaces bar on the desktop lights the tile under the pointer.
@@ -110,6 +126,16 @@ namespace Expanse {
         // pinned above the canvas is its own.
         if (!onCanvasMonitor(pos) || pinnedAt(pos))
             return false;
+
+        // A layer above the canvas has the pointer, and Hyprland focuses it.
+        if (layerAt(pos)) {
+            if (m_hover.lock() || m_hoverSpace.lock()) {
+                m_hover.reset();
+                m_hoverSpace.reset();
+                damage();
+            }
+            return false;
+        }
 
         const auto HOVER = windowAt(pos);
         if (HOVER != m_hover.lock()) {
@@ -230,8 +256,8 @@ namespace Expanse {
         }
 
         const auto POS = pointer();
-        // A window pinned above the canvas takes its own clicks.
-        if (m_drag.kind == SDrag::DRAG_NONE && pinnedAt(POS))
+        // A window pinned above the canvas, or a layer drawn over it, takes its own clicks.
+        if (m_drag.kind == SDrag::DRAG_NONE && (pinnedAt(POS) || layerAt(POS)))
             return false;
         if (pressed)
             interruptDive();
@@ -336,7 +362,7 @@ namespace Expanse {
     }
 
     bool CCanvas::onAxis(const IPointer::SAxisEvent& event) {
-        if (m_paused || (live() && !onCanvasMonitor(pointer())))
+        if (m_paused || (live() && (!onCanvasMonitor(pointer()) || layerAt(pointer()))))
             return false;
         // Fingers lifting (no distance) set a pan coasting, as on the Mac.
         const bool FINGERS = event.source == WL_POINTER_AXIS_SOURCE_FINGER;
@@ -546,7 +572,7 @@ namespace Expanse {
 
     bool CCanvas::onPinchBegin() {
         m_pinchScale = 1.0;
-        if (m_paused || (live() && !onCanvasMonitor(pointer())))
+        if (m_paused || (live() && (!onCanvasMonitor(pointer()) || layerAt(pointer()))))
             return false;
         stopCoasting();
         interruptDive();
