@@ -448,6 +448,28 @@ namespace Expanse {
                 shown.push_back(r);
         if (std::ranges::all_of(shown, WHOLE))
             return m_camera;
+        // Every move tried is scored against every window it could bring on
+        // screen, so both sets are kept to the few nearest the screen's
+        // centre: a client mapping thousands of windows here must not stall
+        // the compositor when a scroll ends.
+        constexpr size_t MAX_ALIGNED = 12;
+        constexpr size_t MAX_SCORED  = 64;
+        const auto       NEAREST     = [&](std::vector<CBox>& boxes, size_t limit) {
+            if (boxes.size() <= limit)
+                return;
+            const Vector2D CENTRE = VIEW.middle();
+            // Those on screen first, so the ones moves are made for are scored too.
+            std::ranges::sort(boxes, {}, [&](const CBox& r) { return std::pair{!SEEN(r), r.middle().distanceSq(CENTRE)}; });
+            boxes.resize(limit);
+        };
+        NEAREST(shown, MAX_ALIGNED);
+        // No move goes further than half the screen, so only these can come into sight.
+        const CBox REACH{-VIEW.w / 2, -VIEW.h / 2, VIEW.w * 2, VIEW.h * 2};
+        std::erase_if(frames, [&](const CBox& r) {
+            const CBox V = r.intersection(REACH);
+            return V.w <= 0 || V.h <= 0;
+        });
+        NEAREST(frames, MAX_SCORED);
         const double G = Arrange::GAP;
         // Moves along one side that line a window up with the screen (`from`, `to`: its edges).
         const auto MOVES = [G](double from, double to, double length) {
@@ -462,6 +484,13 @@ namespace Expanse {
             for (const double M : MOVES(r.y, r.y + r.h, VIEW.h))
                 if (std::abs(M) <= VIEW.h / 2)
                     ys.push_back(M);
+        }
+        for (auto* moves : {&xs, &ys}) {
+            std::vector<double> once;
+            for (const double M : *moves)
+                if (std::ranges::find(once, M) == once.end())
+                    once.push_back(M);
+            *moves = std::move(once);
         }
         // How cut off a window is along one side: 0 whole or out of sight,
         // 0.5 half on screen. One too big for the screen that way counts as whole.
